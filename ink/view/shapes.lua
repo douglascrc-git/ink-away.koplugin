@@ -93,7 +93,7 @@ function InkAwayView:refreshPreview()
     -- the first outline of a drag shows at once; each later one waits for the
     -- panel (see previewWaits)
     if prev then self:waitForPanel() end
-    local x0, y0, x1, y1 = self:liveBox("fast", u.x, u.y, u.x2, u.y2)
+    local x0, y0, x1, y1 = self:liveBox("fast", u.x, u.y, u.x2, u.y2, true)
     -- Region fast path (see paintTo): while creating a shape (a live drag or the
     -- curve's bend stage), paint only this region instead of the whole view and
     -- toolbar on every touch sample, which matters most on a rotated landscape

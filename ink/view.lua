@@ -1112,4 +1112,7 @@ for _, part in ipairs(PARTS) do
     end
 end
 
+-- timing of the live pen path, off unless asked for (see ink/perfprobe.lua)
+require("ink/perfprobe").install(InkAwayView)
+
 return InkAwayView

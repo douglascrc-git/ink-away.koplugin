@@ -47,6 +47,10 @@ local LIVE_FAST_MS = 20
 local LIVE_UI_MS = 80
 local LIVE_ANDROID_MS = 40
 local LIVE_TAIL_MS = 35
+local Probe = require("ink/perfprobe")
+local PanelWait = require("ink/panelwait")
+local SEQ_POLL_SEC = 0.004     -- how often the helper is asked whether the panel is done
+local SEQ_GIVE_UP_MS = 600     -- a wait longer than this is taken as lost
 local RECONCILE_SEC = 0.8
 
 local InkAwayView = {}
@@ -541,6 +545,8 @@ end
 -- Give the updates back to KOReader, after the helper has shown what it still
 -- had (before the view's buffers and the screen's orientation are put back).
 function InkAwayView:stopElipsaDrive()
+    self:seqStop()      -- (the Scribe's helper, see seqTick: it goes with the view too)
+    self._seq_failed = nil
     if not self._elipsa_drive then return end
     if self._elipsa_stroke_end then UIManager:unschedule(self._elipsa_stroke_end) end
     self._elipsa_drive = nil
@@ -720,7 +726,7 @@ end
 -- panel, on Android, on a Kindle Scribe or on a Kobo Sage or Elipsa the rect
 -- joins the pending one, which is sent at a bounded pace (see LIVE_*_MS): the
 -- first sample shows at once, later ones go with the next update.
-function InkAwayView:liveDirty(mode, r, pad)
+function InkAwayView:liveDirty(mode, r, pad, wipes)
     -- (a pen stroke a Boox's firmware inks: kept for the lift, see beginStroke)
     if self._hw_stroke then
         local x0, y0, x1, y1 = clipToArea(self.view, r, pad)
@@ -739,6 +745,12 @@ function InkAwayView:liveDirty(mode, r, pad)
     self._live_pend = p
     if fresh or mode ~= "fast" then p.mode = mode end
     local gap = android and LIVE_ANDROID_MS or (p.mode == "fast") and LIVE_FAST_MS or LIVE_UI_MS
+    -- a drag that wipes what it drew before, on a Kindle Scribe: one update at a
+    -- time, in the panel's quickest waveform (see seqTick)
+    if wipes and self:mtkPen() and not self._seq_failed then
+        p.mode = "a2"
+        return self:seqKick()
+    end
     local elapsed = self:nowMs() - (self._live_last or -math.huge)
     if elapsed >= gap then
         self:liveFlush()
@@ -748,17 +760,91 @@ function InkAwayView:liveDirty(mode, r, pad)
     end
 end
 
+-- One update at a time, for a drag that wipes what it drew before (a shape's
+-- outline) on a Kindle Scribe. Its panel takes some 110 ms to show an update,
+-- and an outline wiped by an update sent before the one that drew it was done
+-- stays on the screen: a trail of the sizes the shape went through. No steady
+-- pace avoids it, as now and then an update takes three times as long. So the
+-- next outline is sent only once the panel has finished the last one, which a
+-- helper process waits for (see ink/panelwait.lua) while the pen goes on being
+-- read. Whatever the drag did meanwhile goes out as one update, of its newest
+-- outline, in the A2 waveform: the usual fast one left trails even so.
+function InkAwayView:seqKick()
+    if self._seq_wait or self._seq_armed then return end   -- the tick is on it
+    self._seq_armed = true
+    self._seq_cb = self._seq_cb or function() self:seqTick() end
+    UIManager:nextTick(self._seq_cb)
+end
+
+function InkAwayView:seqStop(failed)
+    if self._seq_cb then UIManager:unschedule(self._seq_cb) end
+    self._seq_armed, self._seq_wait = false, nil
+    local h = self._seq_helper
+    self._seq_helper = nil
+    if failed then self._seq_failed = true end
+    if h then pcall(h.close, h) end
+end
+
+function InkAwayView:seqTick()
+    self._seq_armed = false
+    if self.closing then return self:seqStop() end
+    local now = self:nowMs()
+    if self._seq_wait then
+        local r = self._seq_helper and self._seq_helper:poll()
+        if r == nil and now - self._seq_wait < SEQ_GIVE_UP_MS then   -- still being shown
+            self._seq_armed = true
+            UIManager:scheduleIn(SEQ_POLL_SEC, self._seq_cb)
+            return
+        end
+        Probe.sample("seq", now - self._seq_wait)
+        self._seq_wait = nil
+        if r == nil then
+            Probe.count("seq_lost"); self:seqStop()        -- a fresh helper next time
+        elseif r == false then
+            Probe.note("panelwait: the helper went"); self:seqStop(true)
+        elseif r == 2 then
+            Probe.count("seq_refused")
+        end
+    end
+    if not self._live_pend then return end
+    if not self._seq_helper and not self._seq_failed then
+        local ok, h, err = pcall(PanelWait.start, Screen)
+        if ok and h then
+            self._seq_helper = h
+            Probe.count("seq_started")
+        else
+            self._seq_failed = true
+            Probe.note("panelwait: " .. tostring(ok and err or h))
+        end
+    end
+    self:liveFlush()
+    local h = self._seq_helper
+    if not h then return end
+    UIManager:forceRePaint()                 -- now, so the update has its marker
+    if h:send(Screen.marker or 0) then
+        self._seq_wait = self:nowMs()
+        self._seq_armed = true
+        UIManager:scheduleIn(SEQ_POLL_SEC, self._seq_cb)
+    else
+        Probe.note("panelwait: send failed"); self:seqStop(true)
+    end
+end
+
 -- Refresh the screen box (x0, y0)-(x1, y1) of something a drag keeps changing: a
 -- shape being placed, the lasso loop, the export box, a text box. On Android it is
--- paced like live ink; elsewhere it is refreshAreaBox, sent at once. Returns the
--- box clipped to the drawing area, or nil.
-function InkAwayView:liveBox(mode, x0, y0, x1, y1)
-    if not self:onAndroid() then return self:refreshAreaBox(mode, x0, y0, x1, y1) end
+-- paced like live ink, and on a Kindle Scribe too: its pen reports some 300
+-- points a second, and a refresh of the whole box for each is more than the
+-- panel shows. With `wipes` the drag also wipes what it drew before (a shape's
+-- outline), which on the Scribe goes out one update at a time (see seqTick).
+-- Elsewhere it is refreshAreaBox, sent at once. Returns the box clipped to the
+-- drawing area, or nil.
+function InkAwayView:liveBox(mode, x0, y0, x1, y1, wipes)
+    if not (self:onAndroid() or self:mtkPen()) then return self:refreshAreaBox(mode, x0, y0, x1, y1) end
     local v = self.view
     x0, y0 = math.max(v.area_x, x0), math.max(v.area_y, y0)
     x1, y1 = math.min(v.area_x + v.area_w, x1), math.min(v.area_y + v.area_h, y1)
     if x1 <= x0 or y1 <= y0 then return nil end
-    self:liveDirty(mode, { x0 = x0 - v.area_x, y0 = y0 - v.area_y, x1 = x1 - v.area_x, y1 = y1 - v.area_y })
+    self:liveDirty(mode, { x0 = x0 - v.area_x, y0 = y0 - v.area_y, x1 = x1 - v.area_x, y1 = y1 - v.area_y }, nil, wipes)
     return x0, y0, x1, y1
 end
 
