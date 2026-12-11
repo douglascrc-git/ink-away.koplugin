@@ -188,6 +188,25 @@ function Probe.install(View)
     Probe.on = true
     flush_cb = function() flush() end
 
+    -- A restart asked for from outside, so new code can be loaded without the
+    -- reader in hand: a file named inkaway-restart put beside the log (over
+    -- SSH) is taken as KOReader's own Restart, after everything is saved.
+    local restart_flag = data_dir .. "/inkaway-restart"
+    os.remove(restart_flag)
+    local function watch()
+        local asked = io.open(restart_flag, "r")
+        if asked then
+            asked:close()
+            os.remove(restart_flag)
+            local Event = require("ui/event")
+            UIManager:broadcastEvent(Event:new("FlushSettings"))
+            UIManager:broadcastEvent(Event:new("Restart"))
+            return
+        end
+        UIManager:scheduleIn(3, watch)
+    end
+    UIManager:scheduleIn(3, watch)
+
     local f = io.open(data_dir .. "/inkaway-perf.log", "a")
     if f then
         f:write(("== probe on, %s, screen %dx%d ==\n"):format(os.date("%Y-%m-%d %H:%M:%S"),
