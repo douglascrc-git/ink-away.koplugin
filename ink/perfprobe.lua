@@ -114,6 +114,28 @@ function Probe.note(text)
     if cur then cur.notes[#cur.notes + 1] = text end
 end
 
+-- While comparing ways of doing something by eye: each call takes the next of
+-- `sets` (nil when the probe is off, or without a line `cycle` in inkaway-perf.on).
+local turns = {}
+function Probe.cycle(name, sets)
+    if not Probe.on then return nil end
+    local f = io.open(data_dir .. "/inkaway-perf.on", "r")
+    local text = f and f:read("*a") or ""
+    if f then f:close() end
+    if not text:find("cycle", 1, true) then return nil end
+    local n = (turns[name] or 0) % #sets + 1
+    turns[name] = n
+    Probe.note(name .. "=" .. n)
+    return sets[n], n
+end
+function Probe.toast(text)
+    if not Probe.on then return end
+    UIManager:scheduleIn(0.8, function()
+        local ok, Notification = pcall(require, "ui/widget/notification")
+        if ok then UIManager:show(Notification:new{ text = text, timeout = 3 }) end
+    end)
+end
+
 local function wrap(tbl, name, fn)
     local orig = tbl[name]
     if type(orig) ~= "function" then return end
