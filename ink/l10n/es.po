@@ -2326,6 +2326,7 @@ msgid "Ebony"
 msgstr "Ébano"
 
 #: ink/cards/ui/deckview.lua
+#: ink/view/selection.lua
 #: ink/view/textformat.lua
 msgid "Edit"
 msgstr "Editar"
@@ -2825,6 +2826,7 @@ msgid "Forest"
 msgstr "Bosque"
 
 #: ink/view/export.lua
+#: ink/view/selection.lua
 #: ink/view/textedit.lua
 #: ink/view/textformat.lua
 msgid "Format"
